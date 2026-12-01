@@ -1,0 +1,26 @@
+# Model weights (downloaded automatically on first run)
+weights/
+*.pt
+*.ts
+*.onnx
+
+# Generated results
+outputs/
+runs/
+models/
+
+# Your own photos and labels (private, can be large)
+dataset/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

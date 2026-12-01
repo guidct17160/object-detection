@@ -1,0 +1,4 @@
+ultralytics>=8.3
+opencv-python>=4.8
+lap>=0.5        # needed for --track
+pytest>=8       # tests only
