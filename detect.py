@@ -26,6 +26,7 @@ from common import IMAGE_EXTS, class_color, weights_path, window_is_open
 
 WINDOW = "Object Detection"
 OUTPUT_DIR = Path("outputs")
+MODEL_EXTS = {".pt", ".onnx", ".engine", ".torchscript", ".mlpackage", ".tflite"}
 
 
 # --------------------------------------------------------------------------- #
@@ -41,55 +42,75 @@ class Detection:
 
 
 class Detector:
-    """Wraps a YOLO model: runs inference on a frame and returns plain Detection objects."""
+    """
+    Runs one or more YOLO models on a frame and merges their results.
 
-    def __init__(self, model_path: str, conf: float = 0.5,
+    Several models let you combine a general model (yolo26n.pt: 80 everyday classes)
+    with your own trained one (models/custom.pt: e.g. pen) without retraining.
+    Each extra model costs roughly one more inference per frame.
+    """
+
+    def __init__(self, model_paths: str | list[str], conf: float = 0.5,
                  classes: list[str] | None = None, track: bool = False,
-                 prompts: list[str] | None = None):
-        self.model = YOLO(weights_path(model_path))
+                 prompts: list[str] | None = None, imgsz: int = 640):
+        paths = [model_paths] if isinstance(model_paths, str) else list(model_paths)
+        self.models = [YOLO(weights_path(p)) for p in paths]
+        self.imgsz = imgsz  # smaller = faster but misses small/far objects
         if prompts:
             # Open-vocabulary models (YOLOE / YOLO-World) can look for any words you type.
-            if not hasattr(self.model, "set_classes") or "-pf" in Path(model_path).stem:
-                raise ValueError(f"{model_path} can't take text prompts. "
+            if len(paths) > 1:
+                raise ValueError("--prompt works with a single model only.")
+            if not hasattr(self.models[0], "set_classes") or "-pf" in Path(paths[0]).stem:
+                raise ValueError(f"{paths[0]} can't take text prompts. "
                                  "Use an open-vocabulary model such as yoloe-11s-seg.pt.")
-            self.model.set_classes(prompts)
+            self.models[0].set_classes(prompts)
         self.conf = conf
         self.track = track
         self.class_ids = self._resolve_classes(classes)
-        # class name -> set of track IDs seen so far (used to count unique objects)
-        self.seen: dict[str, set[int]] = defaultdict(set)
+        # Shift each model's class IDs so two models' "class 0" get different colors.
+        self.color_offsets = [sum(len(m.names) for m in self.models[:i]) for i in range(len(self.models))]
+        # class name -> set of (model index, track ID) seen so far, used to count unique objects
+        self.seen: dict[str, set[tuple[int, int]]] = defaultdict(set)
 
-    def _resolve_classes(self, classes: list[str] | None) -> list[int] | None:
-        """Turn class names like 'cell phone' into model class IDs, failing loudly on typos."""
+    def _resolve_classes(self, classes: list[str] | None) -> list[list[int] | None]:
+        """
+        Per model, turn class names like 'cell phone' into that model's class IDs.
+        A name only has to exist in one of the models; typos fail loudly.
+        Returns None for "all classes" and [] for "skip this model".
+        """
         if not classes:
-            return None
-        lookup = {name.lower(): cid for cid, name in self.model.names.items()}
-        unknown = [c for c in classes if c.lower() not in lookup]
+            return [None] * len(self.models)
+        wanted = {c.lower() for c in classes}
+        lookups = [{name.lower(): cid for cid, name in m.names.items()} for m in self.models]
+        unknown = [c for c in classes if not any(c.lower() in lk for lk in lookups)]
         if unknown:
             raise ValueError(f"Unknown class(es): {unknown}. Run with --list-classes to see valid names.")
-        return [lookup[c.lower()] for c in classes]
+        return [[cid for name, cid in lk.items() if name in wanted] for lk in lookups]
 
     def __call__(self, frame: np.ndarray) -> list[Detection]:
-        kwargs = dict(conf=self.conf, classes=self.class_ids, verbose=False)
-        if self.track:
-            # persist=True keeps tracker state between calls so IDs stay stable across frames
-            result = self.model.track(frame, persist=True, **kwargs)[0]
-        else:
-            result = self.model(frame, **kwargs)[0]
-
         detections = []
-        for box in result.boxes:
-            cid = int(box.cls[0])
-            det = Detection(
-                name=result.names[cid],
-                conf=float(box.conf[0]),
-                box=tuple(map(int, box.xyxy[0])),
-                class_id=cid,
-                track_id=int(box.id[0]) if box.id is not None else None,
-            )
-            if det.track_id is not None:
-                self.seen[det.name].add(det.track_id)
-            detections.append(det)
+        for i, (model, class_ids) in enumerate(zip(self.models, self.class_ids)):
+            if class_ids == []:
+                continue  # none of the requested classes live in this model: save the time
+            kwargs = dict(conf=self.conf, classes=class_ids, imgsz=self.imgsz, verbose=False)
+            if self.track:
+                # persist=True keeps tracker state between calls so IDs stay stable across frames
+                result = model.track(frame, persist=True, **kwargs)[0]
+            else:
+                result = model(frame, **kwargs)[0]
+
+            for box in result.boxes:
+                cid = int(box.cls[0])
+                det = Detection(
+                    name=result.names[cid],
+                    conf=float(box.conf[0]),
+                    box=tuple(map(int, box.xyxy[0])),
+                    class_id=cid + self.color_offsets[i],
+                    track_id=int(box.id[0]) if box.id is not None else None,
+                )
+                if det.track_id is not None:
+                    self.seen[det.name].add((i, det.track_id))
+                detections.append(det)
         return detections
 
     def unique_counts(self) -> Counter:
@@ -172,7 +193,12 @@ def run_image(detector: Detector, path: Path, save: bool, show: bool) -> Counter
 
 
 def run_stream(detector: Detector, source: int | str, save: bool, show: bool) -> Counter:
-    cap = cv2.VideoCapture(source)
+    cap = None
+    if isinstance(source, int) and sys.platform == "win32":
+        # DirectShow opens a Windows webcam in ~0.5 s vs ~6 s for the default backend
+        cap = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+    if cap is None or not cap.isOpened():
+        cap = cv2.VideoCapture(source)
     if not cap.isOpened():
         sys.exit(f"Could not open video source: {source}")
 
@@ -247,9 +273,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Real-time object detection and tracking with YOLO + OpenCV.")
     p.add_argument("source", nargs="?", default="0",
                    help="webcam index (default 0), image path, or video path")
-    p.add_argument("--model", default=None,
-                   help="YOLO weights (default yolov8n.pt). More vocabulary: yolov8n-oiv7.pt (601 classes), "
-                        "yoloe-11s-seg-pf.pt (4585 classes)")
+    p.add_argument("--model", nargs="+", default=None, metavar="WEIGHTS",
+                   help="YOLO weights (default yolo26n.pt). Give several to combine them, e.g. "
+                        "--model yolo26n.pt models/custom.pt. More vocabulary: yolov8n-oiv7.pt (601 classes), "
+                        "yoloe-11s-seg-pf.pt (4585 classes, slow)")
+    p.add_argument("--imgsz", type=int, default=640,
+                   help="inference size: 320 = fastest, 640 = default, 960+ = small/far objects (slower)")
     p.add_argument("--prompt", nargs="+", metavar="WORD",
                    help='find anything you can name, e.g. --prompt pen "coffee mug" '
                         "(uses yoloe-11s-seg.pt unless --model is given)")
@@ -261,23 +290,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--save", action="store_true", help="save annotated output (and a CSV log for video)")
     p.add_argument("--no-show", action="store_true", help="don't open a window (headless)")
     p.add_argument("--list-classes", action="store_true", help="print the classes the model knows and exit")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+
+    # "--model a.pt photo.jpg" would swallow photo.jpg as a model: hand it back to `source`.
+    if args.model:
+        not_models = [m for m in args.model if Path(m).suffix.lower() not in MODEL_EXTS]
+        if not_models:
+            if args.source != "0" or len(not_models) > 1:
+                p.error(f"not model files: {not_models}")
+            args.model = [m for m in args.model if m not in not_models]
+            args.source = not_models[0]
+    return args
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    if args.model is None:
-        args.model = "yoloe-11s-seg.pt" if args.prompt else "yolov8n.pt"
+    if not args.model:
+        args.model = ["yoloe-11s-seg.pt" if args.prompt else "yolo26n.pt"]
 
     if args.list_classes:
-        names = YOLO(weights_path(args.model)).names
-        print(f"{args.model} knows {len(names)} classes:")
-        for cid, name in names.items():
-            print(f"  {cid:>2}  {name}")
+        for path in args.model:
+            names = YOLO(weights_path(path)).names
+            print(f"{path} knows {len(names)} classes:")
+            for cid, name in names.items():
+                print(f"  {cid:>2}  {name}")
         return
 
     try:
-        detector = Detector(args.model, args.conf, args.classes, args.track, args.prompt)
+        detector = Detector(args.model, args.conf, args.classes, args.track, args.prompt, args.imgsz)
     except ValueError as e:
         sys.exit(str(e))
 

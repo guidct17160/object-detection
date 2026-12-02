@@ -60,6 +60,29 @@ def test_parse_args_defaults():
     assert args.source == "0" and args.model is None and not args.track  # resolved in main()
 
 
+def test_multiple_models_are_merged(sample):
+    detector = detect.Detector(["yolov8n.pt", "yolov8n-oiv7.pt"], conf=0.5)
+    names = {d.name for d in detector(sample.copy())}
+    assert "person" in names  # from the COCO model
+    assert "Man" in names     # from the Open Images model
+    # same class index in two models must not share a color
+    assert detector.color_offsets == [0, 80]
+
+
+def test_class_filter_skips_models_without_that_class(sample):
+    detector = detect.Detector(["yolov8n.pt", "yolov8n-oiv7.pt"], conf=0.3, classes=["Man"])
+    assert detector.class_ids[0] == []  # COCO model has no "Man" -> not run at all
+    assert {d.name for d in detector(sample.copy())} == {"Man"}
+
+
+def test_source_after_model_list_is_recovered():
+    args = detect.parse_args(["--model", "yolo26n.pt", "models/custom.pt", "photo.jpg"])
+    assert args.model == ["yolo26n.pt", "models/custom.pt"]
+    assert args.source == "photo.jpg"
+    args = detect.parse_args(["--model", "models/custom.pt", "1"])
+    assert args.source == "1"
+
+
 def test_prompt_rejected_on_closed_vocab_model():
     with pytest.raises(ValueError, match="text prompts"):
         detect.Detector("yolov8n.pt", prompts=["pen"])

@@ -45,7 +45,8 @@ python detect.py --list-classes                         # everything the model c
 | Option | Description | Default |
 |---|---|---|
 | `source` | Webcam index, image path or video path | `0` |
-| `--model` | YOLO weights file | `yolov8n.pt` |
+| `--model` | YOLO weights file | `yolo26n.pt` |
+| `--imgsz` | Inference size: 320 fastest, 960+ for small/far objects | `640` |
 | `--conf` | Minimum confidence (0–1) | `0.5` |
 | `--classes` | Only detect these class names | all |
 | `--track` | Track across frames and count unique objects | off |
@@ -116,6 +117,7 @@ python collect.py pen                       # 1. capture photos (SPACE = shot, a
 python label.py --classes pen eraser        # 2. draw boxes with the mouse (YOLO format)
 python train.py --epochs 50                 # 3. fine-tune yolov8n -> models/custom.pt
 python detect.py --model models/custom.pt   # 4. use it
+python detect.py --model yolo26n.pt models/custom.pt   # or combine with the 80 everyday classes
 ```
 
 - **Transfer learning:** training starts from COCO weights, so a few hundred images are enough instead of tens of thousands.
