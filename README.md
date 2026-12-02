@@ -16,13 +16,14 @@ Real-time object detection from a webcam, video file or image, with multi-object
 - **Filter by class** — `--classes person "cell phone"` (typos are caught with a helpful error)
 - **Any source** — webcam, video file, or image
 - **Export** — annotated video/image plus a per-detection **CSV log** for analysis
-- **Swap models** with one flag — `yolov8n.pt` (fast) to `yolov8x.pt` (most accurate)
-- Tested with `pytest`
+- **Swap or combine models** — `--model yolo26n.pt models/custom.pt` merges the 80 everyday classes with objects you trained yourself
+- **Train your own objects** offline: capture → label → fine-tune, with every model version and its accuracy recorded
+- 21 `pytest` tests
 
 ## Quick start
 
 ```bash
-git clone https://github.com/<your-username>/object-detection.git
+git clone https://github.com/guidct17160/object-detection.git
 cd object-detection
 pip install -r requirements.txt
 
@@ -39,13 +40,15 @@ python detect.py video.mp4 --track --save               # video -> annotated .mp
 python detect.py --track --classes person               # count unique people on the webcam
 python detect.py --classes person "cell phone" bottle book
 python detect.py --model yolov8m.pt --conf 0.4          # bigger model, lower threshold
+python detect.py --imgsz 320                            # fastest (~23 FPS on CPU)
+python detect.py --model yolo26n.pt models/custom.pt    # general model + your own trained one
 python detect.py --list-classes                         # everything the model can detect
 ```
 
 | Option | Description | Default |
 |---|---|---|
 | `source` | Webcam index, image path or video path | `0` |
-| `--model` | YOLO weights file | `yolo26n.pt` |
+| `--model` | YOLO weights file(s); several are run and merged | `yolo26n.pt` |
 | `--imgsz` | Inference size: 320 fastest, 960+ for small/far objects | `640` |
 | `--conf` | Minimum confidence (0–1) | `0.5` |
 | `--classes` | Only detect these class names | all |
@@ -69,7 +72,7 @@ Load it into pandas or Excel to chart traffic over time, peak hours, etc.
 ## How it works
 
 ```
-frame ──► YOLOv8 ──► boxes + class + confidence ──► ByteTrack ──► stable IDs ──► draw + count + log
+frame ──► YOLO ────► boxes + class + confidence ──► ByteTrack ──► stable IDs ──► draw + count + log
           (one forward pass                         (matches boxes
            over the whole image)                     between frames)
 ```
@@ -81,13 +84,15 @@ frame ──► YOLOv8 ──► boxes + class + confidence ──► ByteTrack 
 
 ### Model trade-offs
 
-| Model | Params | COCO mAP50-95 | Use when |
-|---|---|---|---|
-| `yolov8n.pt` | 3.2M | 37.3 | real-time on CPU (≈7 FPS on a laptop CPU in testing) |
-| `yolov8s.pt` | 11.2M | 44.9 | good balance |
-| `yolov8m.pt` | 25.9M | 50.2 | accuracy matters, GPU recommended |
+Speed measured on an AMD Ryzen 5 5500U laptop CPU (no GPU), 640×480 frames, model inference only:
 
-mAP figures are from the Ultralytics documentation.
+| Model | `--imgsz 640` | `--imgsz 320` | Notes |
+|---|---|---|---|
+| `yolo26n.pt` (default) | 12.9 FPS | 23.0 FPS | fastest here, and found a half-visible person the others missed |
+| `yolov8n.pt` | 11.2 FPS | 24.3 FPS | |
+| `yolov8m.pt` | 2.6 FPS | — | more accurate, too slow for live video on CPU |
+
+Smaller `--imgsz` is faster but misses small or distant objects.
 
 ## Detect (almost) anything
 
@@ -101,8 +106,8 @@ python detect.py --prompt pen "coffee mug" keys          # type any words (YOLOE
 
 | Model | Vocabulary | CPU speed* | Best for |
 |---|---|---|---|
-| `yolov8n.pt` | 80 classes | 8.7 FPS | live webcam, common objects |
-| `yolov8n-oiv7.pt` | 601 classes | 7.7 FPS | live webcam, more variety |
+| `yolo26n.pt` | 80 classes | 12.9 FPS | live webcam, common objects |
+| `yolov8n-oiv7.pt` | 601 classes | 11.5 FPS | live webcam, more variety |
 | `yoloe-11s-seg-pf.pt` | 4,585 classes | 1.8 FPS | images / recorded video |
 | `yoloe-11s-seg.pt` + `--prompt` | any words | ~2 FPS | finding specific things by name |
 
@@ -135,7 +140,7 @@ python detect.py --model yolo26n.pt models/custom.pt   # or combine with the 80 
 ├── label.py             # minimal OpenCV box-labeling tool (YOLO format)
 ├── train.py             # split dataset, write data.yaml, fine-tune YOLO
 ├── common.py            # shared helpers: weight paths, colors, window/text utils
-├── tests/               # 18 tests: detection, tracking, labels, dataset split, helpers
+├── tests/               # 21 tests: detection, multi-model, tracking, labels, dataset split, helpers
 ├── assets/              # sample image and demo media
 ├── requirements.txt
 │
